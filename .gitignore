@@ -1,0 +1,37 @@
+# Private keys and sensitive files
+*.pem
+*.key
+.ssh/
+duckdb_private_key*
+duckdb_private_key*.enc
+*.sig
+
+# System files
+.DS_Store
+Thumbs.db
+*.swp
+*.swo
+*~
+
+# IDE
+.vscode/
+.idea/
+*.iml
+
+# Build artifacts
+build/
+dist/
+*.o
+*.so
+*.dylib
+*.dll
+
+# Dependencies
+node_modules/
+venv/
+env/
+
+# Temporary files
+*.tmp
+*.temp
+.cache/

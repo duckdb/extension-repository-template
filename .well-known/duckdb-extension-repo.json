@@ -1,0 +1,7 @@
+{
+  "version": 1,
+  "repository_url": "https://your-domain.com",
+  "signature_keys": [
+    "your-public-key-here"
+  ]
+}

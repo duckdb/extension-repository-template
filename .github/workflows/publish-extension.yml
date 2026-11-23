@@ -1,0 +1,82 @@
+name: Publish Extension
+
+# This is a template workflow for automatically signing and publishing extensions
+# Customize this workflow based on your build process and publishing needs
+
+on:
+  release:
+    types: [created, published]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Extension version (e.g., v2.0.1)'
+        required: true
+      platforms:
+        description: 'Comma-separated platforms (e.g., osx_arm64,linux_amd64)'
+        required: true
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up signing environment
+        env:
+          SIGNING_KEY: ${{ secrets.DUCKDB_SIGNING_KEY }}
+        run: |
+          # Store the private key securely
+          mkdir -p ~/.ssh
+          echo "$SIGNING_KEY" > ~/.ssh/duckdb_private_key.pem
+          chmod 600 ~/.ssh/duckdb_private_key.pem
+
+      - name: Sign and prepare extensions
+        run: |
+          # This is a template - customize based on your build process
+          # For now, we show the signing script usage
+          echo "Template workflow for signing extensions"
+
+          # Example (uncomment and customize):
+          # ./scripts/sign-extension.sh \
+          #   build/my_extension.duckdb_extension \
+          #   ${{ github.event.release.tag_name }} \
+          #   osx_arm64 \
+          #   ~/.ssh/duckdb_private_key.pem
+
+      - name: Verify signed extensions
+        run: |
+          # Verify that signing was successful
+          if [ -d "v${{ github.event.release.tag_name }}" ]; then
+            echo "✓ Extensions prepared successfully"
+            find v${{ github.event.release.tag_name }} -type f
+          else
+            echo "✗ No signed extensions found"
+            exit 1
+          fi
+
+      - name: Upload to repository server
+        env:
+          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+          DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
+          DEPLOY_PATH: ${{ secrets.DEPLOY_PATH }}
+          SSH_KEY: ${{ secrets.SSH_DEPLOY_KEY }}
+        run: |
+          # This is a template - customize for your deployment
+          echo "Template deployment step"
+
+          # Example using rsync (uncomment and customize):
+          # mkdir -p ~/.ssh
+          # echo "$SSH_KEY" > ~/.ssh/deploy_key
+          # chmod 600 ~/.ssh/deploy_key
+          # rsync -avz \
+          #   -e "ssh -i ~/.ssh/deploy_key -o StrictHostKeyChecking=no" \
+          #   v${{ github.event.release.tag_name }}/ \
+          #   $DEPLOY_USER@$DEPLOY_HOST:$DEPLOY_PATH/
+
+      - name: Clean up sensitive files
+        if: always()
+        run: |
+          # Remove private keys
+          rm -f ~/.ssh/duckdb_private_key.pem
+          rm -f ~/.ssh/deploy_key
