@@ -4,7 +4,7 @@
 .ssh/
 duckdb_private_key*
 duckdb_private_key*.enc
-*.sig
+built/
 
 # System files
 .DS_Store
@@ -35,3 +35,6 @@ env/
 *.tmp
 *.temp
 .cache/
+
+# Signing keys written by .github/scripts/setup-key.sh
+.keys/

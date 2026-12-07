@@ -1,0 +1,5 @@
+{
+  "$comment": "Serve this file at https://<your host>/.well-known/duckdb-extension-repo.json. DuckDB reads it for `CREATE EXTENSION REPOSITORY <your host>`: it says that this host's extension repository is at https://carlopi.github.io/extension-repository-template, whose own .well-known file names the signing keys. Only 'version' and 'repository_url' are read; this comment is not. Format: https://duckdb.org/docs/stable/extensions/extension_repositories",
+  "version": 1,
+  "repository_url": "https://carlopi.github.io/extension-repository-template"
+}

@@ -109,14 +109,18 @@ if (!StringUtil::StartsWith(resolution.url, "https://")) {
 
 **Expected Format**:
 ```
-v{DUCKDB_VERSION}/{PLATFORM}/{EXTENSION_NAME}.duckdb_extension.gz
+{VERSION_DIR}/{PLATFORM}/{EXTENSION_NAME}.duckdb_extension.gz     # native
+{VERSION_DIR}/{PLATFORM}/{EXTENSION_NAME}.duckdb_extension.wasm   # wasm, uncompressed
 ```
+
+`{VERSION_DIR}` is `v` + the DuckDB release version, or the 10-character source id for a development build of
+DuckDB; it is what `INSTALL` computes from the running DuckDB, and it is also written in field 6 of the footer.
 
 **Examples**:
 - `v2.0.1/osx_arm64/json.duckdb_extension.gz` ✓
 - `v2.0.1/linux_amd64/httpfs.duckdb_extension.gz` ✓
-
-**File Extension**: `.duckdb_extension.gz` (gzipped binary) ✓
+- `c323c78907/osx_arm64/inet.duckdb_extension.gz` ✓ (development build)
+- `v2.0.1/wasm_eh/inet.duckdb_extension.wasm` ✓
 
 ### ✅ Supported Platforms
 
@@ -125,11 +129,18 @@ v{DUCKDB_VERSION}/{PLATFORM}/{EXTENSION_NAME}.duckdb_extension.gz
 **Supported Platforms** (from DuckDB ecosystem):
 - `osx_arm64` - macOS (Apple Silicon) ✓
 - `osx_amd64` - macOS (Intel) ✓
-- `linux_amd64` - Linux (x86_64) ✓
-- `linux_aarch64` - Linux (ARM 64-bit) ✓
+- `linux_amd64` - Linux (x86_64, glibc) ✓
+- `linux_arm64` - Linux (ARM 64-bit, glibc) ✓
+- `linux_amd64_musl` - Linux (x86_64, musl, e.g. Alpine) ✓
+- `linux_arm64_musl` - Linux (ARM 64-bit, musl) ✓
 - `windows_amd64` - Windows (x86_64) ✓
+- `windows_arm64` - Windows (ARM 64-bit) ✓
+- `windows_amd64_mingw` - Windows (x86_64, MinGW, used by the R package) ✓
+- `wasm_mvp` - WebAssembly (MVP), older DuckDB versions ✓
 - `wasm_eh` - WebAssembly (exception handling) ✓
-- `wasm_mvp` - WebAssembly (MVP) ✓
+- `wasm_threads` - WebAssembly (exception handling and threads) ✓
+
+The platform string is field 7 of the extension footer; DuckDB compares it with its own platform at `INSTALL`.
 
 ### ✅ Repository Discovery Mechanism
 
@@ -165,15 +176,24 @@ CREATE EXTENSION REPOSITORY pointing.example WITH PREFIX '{TEST_DIR}/repo' USING
 
 **VERIFIED CORRECT** - Signing mechanism documented accurately.
 
-**Signature Algorithm**:
-- Algorithm: RSA with SHA-256 ✓
-- Format: Binary signature file (`.duckdb_extension.gz.sig`) ✓
-- Verification: Done on load by DuckDB ✓
+**Signature Algorithm** (verified against extensions served by the example repository, see below):
+- Algorithm: RSA-2048 PKCS#1 v1.5 with SHA-256 ✓
+- Message: SHA-256 of the concatenated SHA-256 digests of the file's 1 MiB segments, excluding the last 256 bytes ✓
+- Location: the last 256 bytes of the (decompressed) extension file; there is no detached signature file ✓
+- Verification: at `LOAD`, against the keys pinned when the repository was created ✓
 
-**Signing Process**:
-1. Compress extension with gzip ✓
-2. Sign compressed file with RSA private key ✓
-3. Place both compressed and signature files ✓
+**Signing Process** (`.github/scripts/sign-extension.sh`):
+1. If the input is already signed (`RESIGN=1`), drop its last 256 bytes ✓
+2. Hash as above, sign the hash, check the signature is 256 bytes, verify it with the derived public key ✓
+3. Append the signature; gzip (native) or leave uncompressed (`.wasm`); place under `<version dir>/<platform>/` ✓
+
+**Evidence**: `container.duckdb_extension.gz` (v2.0.1/osx_arm64) and `inet.duckdb_extension.wasm`
+(v2.0.1/wasm_eh) from `carlopi.github.io/example-duckdb-extension-repository`, which DuckDB 2.0.1 loads, verify
+with this exact computation against the key in that repository's `.well-known/duckdb-extension-repo.json`
+(fingerprint `sha256:cb472b25...`, which is the SHA-256 of the DER-encoded public key).
+
+**Earlier versions of this template** signed the gzipped file into a detached `.gz.sig`. DuckDB never reads such
+a file; extensions published that way fail at `LOAD`. Verified wrong and replaced on December 7, 2026.
 
 ### ✅ Repository Access Control Settings
 
@@ -236,8 +256,8 @@ static constexpr const idx_t MAX_METADATA_FILE_SIZE = 65536;
 
 **Files Updated**:
 - `.well-known/duckdb-extension-repo.json` ✓
-- `docs/SETUP.md` ✓
-- `docs/SIGNING.md` ✓
+- `SETUP.md` ✓
+- `SIGNING.md` ✓
 - `TEMPLATE-OVERVIEW.md` ✓
 
 ## Documentation Accuracy
@@ -247,11 +267,11 @@ static constexpr const idx_t MAX_METADATA_FILE_SIZE = 65536;
 ### Key Documentation Points:
 
 1. **Repository Discovery** - Correct mechanism and URL format ✓
-2. **Signing Keys** - Correct RSA-2048 requirement ✓
+2. **Signing Keys** - Correct RSA-2048 requirement ✓ (documentation previously generated 4096-bit keys; fixed)
 3. **File Structure** - Correct version/platform directory layout ✓
 4. **Metadata Format** - Correct JSON structure ✓
 5. **Access Control** - Correct setting names and values ✓
-6. **Platform Support** - All 7 platforms documented ✓
+6. **Platform Support** - Common platforms documented, named as DuckDB names them (`linux_arm64`, not `linux_aarch64`) ✓
 
 ## Compatibility Guarantees
 
@@ -280,7 +300,7 @@ This template has been verified against the DuckDB 2.0.1 source code and updated
 - Metadata file format: CORRECT ✓
 - JSON field names: CORRECT ✓
 - Repository URL handling: CORRECT ✓
-- Signing mechanism: CORRECT ✓
+- Signing mechanism: CORRECT ✓ (embedded footer signature, verified against live extensions)
 - Platform support: COMPLETE ✓
 - Documentation: ACCURATE ✓
 

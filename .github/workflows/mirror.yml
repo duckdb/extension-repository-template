@@ -1,0 +1,55 @@
+# gather.yml then publish.yml, in one run: extensions already published elsewhere (https://extensions.duckdb.org,
+# https://community-extensions.duckdb.org, any repository with the standard layout), for a DuckDB version, re-signed
+# with this repository's key and served here. The gather job is read-only; only the publish job holds the key and may
+# write. Running this needs write access to this repository, and that is the authorization.
+name: mirror
+
+on:
+  workflow_dispatch:
+    inputs:
+      base:
+        description: "repository to gather from (the prefix in front of /<version>/<platform>/)"
+        required: true
+        default: "https://extensions.duckdb.org"
+      version:
+        description: "DuckDB version directory (e.g. v2.0.1), or a development build's source id"
+        required: true
+      extensions:
+        description: "extension names, comma or space separated (e.g. httpfs, inet)"
+        required: true
+      platforms:
+        description: "platforms, comma or space separated, or * for all (missing ones are then not an error)"
+        required: true
+        default: "*"
+      versioned:
+        description: "also place at <name>/<extension version>/<version dir>/<platform>/ (INSTALL ... VERSION)"
+        type: boolean
+        required: false
+        default: false
+
+permissions: {}
+
+jobs:
+  gather:
+    permissions:
+      contents: read
+      actions: read
+    uses: ./.github/workflows/gather.yml
+    with:
+      base: ${{ inputs.base }}
+      version: ${{ inputs.version }}
+      extensions: ${{ inputs.extensions }}
+      platforms: ${{ inputs.platforms }}
+
+  publish:
+    needs: gather
+    permissions:
+      contents: write
+      actions: read
+    uses: ./.github/workflows/publish.yml
+    with:
+      repository: ${{ github.repository }}
+      run_id: ${{ github.run_id }}
+      artifacts: gathered-*
+      versioned: ${{ inputs.versioned }}
+    secrets: inherit

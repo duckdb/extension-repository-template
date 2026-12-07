@@ -1,7 +1,7 @@
 {
   "version": 1,
-  "repository_url": "https://your-domain.com",
+  "repository_url": "https://carlopi.github.io/extension-repository-template",
   "signature_keys": [
-    "your-public-key-here"
+    "-----BEGIN PUBLIC KEY-----\nMIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAx+0euFyOsXkzZcW1GQHn\ngXPxmPGEzv10tq+M2qTfLA9qXjQBzGOR/PUnNFreX15ehis92pWXegcX6MomFW0k\na6l3hiJ9EWgqQ4omPy22RvEVNE/ZZXHjbkgxFkDqx8VywH09Noumr7o+7HjPnUA8\nLdiQ4Eq2c3BWM/gevz3yZfvp+sF0uTFDttU2IX4HRDBS3MHuGC/H5OvoCQDaRRyj\n3oGhr+dnsETFTc5vNwPFKzSc+uF6uMn5KtySbK+Q/3LFSxPR5kHGPyfCDeacL70M\nEOuxJfgtWGpJ8ksXFVLJ+VzqYeuDyMBiNSYrmla2pEzP263Y8UFxzf/Q9wE6Qavm\nawIDAQAB\n-----END PUBLIC KEY-----"
   ]
 }
