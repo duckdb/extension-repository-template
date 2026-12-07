@@ -6,43 +6,61 @@ served loads. Users then run `CREATE EXTENSION REPOSITORY` once and `INSTALL ...
 
 ## Quick Start
 
-1. **Make a repository from this template** (GitHub: "Use this template") and clone it.
+From nothing to a public repository serving an extension under your key. Needs `gh`, logged in; paste it as is,
+after setting the first line.
 
-2. **Create the key and configure the repository**
-   ```bash
-   .github/scripts/setup-key.sh          # --repo owner/repo, --url https://..., --key existing.pem, --no-secret
-   ```
-   generates an RSA-2048 key into the gitignored `.keys/signing-key-<uuid>.pem` (back it up), writes the public key
-   and `repository_url` into `.well-known/duckdb-extension-repo.json`, the fingerprint into `index.html`, and sets the
-   `EXTENSION_REPO_SIGNING_KEY` secret on the repository `origin` points to, with the URL defaulting to its GitHub
-   Pages address. Commit the files.
+```bash
+owner=<you>; repo=<name>
 
-3. **Publish extensions.** Only `publish.yml` holds the key; it takes the artifacts of a workflow run, re-signs every
-   extension in them, places each by its footer and commits.
-   - From the CI that builds your extensions: have it send a `repository_dispatch` naming its run. A token able to
-     do that is the whole authorization.
-   - From another repository, e.g. to bootstrap with core extensions: run `mirror.yml` with
-     `https://extensions.duckdb.org`, `v2.0.1` and names such as `httpfs`.
-   - By hand: `.github/scripts/sign-extension.sh <key.pem> <file.duckdb_extension> <version dir> <platform>`.
+# 1. a repository from this template
+gh repo create $owner/$repo --template duckdb/extension-repository-template --public --clone && cd $repo
 
-4. **Serve it with GitHub Pages**
-   ```bash
-   gh api -X POST repos/<owner>/<repo>/pages -f build_type=legacy -f 'source[branch]=main' -f 'source[path]=/'
-   ```
-   or Settings → Pages → Deploy from a branch → `main`, `/ (root)`. Every commit `publish.yml` makes is deployed.
+# 2. key into .keys/ (gitignored, back it up), public key and URL into .well-known/, pointer into .host/,
+#    fingerprint into index.html, EXTENSION_REPO_SIGNING_KEY secret; then commit and push
+.github/scripts/setup-key.sh
+git add .well-known .host index.html && git commit -m "Public key" && git push
 
-5. **Check it**: run `test.yml`. On a runner per platform it installs that DuckDB version, creates the repository,
-   installs and loads each extension, and checks the pinned key is yours.
+# 3. serve main with GitHub Pages
+gh api -X POST repos/$owner/$repo/pages -f build_type=legacy -f 'source[branch]=main' -f 'source[path]=/'
 
-6. **Give it a host name** (optional): drop `.host/duckdb-extension-repo.json`, which setup-key filled in, at
-   `https://<your-domain>/.well-known/duckdb-extension-repo.json`, on any domain you control or in your
-   `<user>.github.io` repository (with a `.nojekyll`). That is all: users then write
-   `CREATE EXTENSION REPOSITORY <your-domain>` with no setting, and DuckDB follows the pointer here. Same shape as
-   [duckdb.org's](https://duckdb.org/.well-known/duckdb-extension-repo.json), which points to extensions.duckdb.org.
+# 4. publish something: here waddle for 2.0.1, re-signed under your key. Any extension from any repository with the
+#    standard layout works; your own CI can dispatch publish.yml instead (docs/SETUP.md)
+gh workflow run mirror -f base=https://extensions.duckdb.org -f version=v2.0.1 -f extensions=waddle -f 'platforms=*'
+sleep 5 && gh run watch $(gh run list --workflow mirror --limit 1 --json databaseId --jq '.[0].databaseId')
+
+# 5. it is served (Pages takes a minute after each commit)
+curl -fsSL https://$owner.github.io/$repo/.well-known/duckdb-extension-repo.json
+
+# 6. and it loads on every platform with a runner
+gh workflow run test
+```
+
+Then, in DuckDB 2.0.1 or later, once per machine (the repository's SQL name is an identifier, so no hyphens):
+
+```sql
+SET allow_extension_repositories = 'allowed';
+CREATE EXTENSION REPOSITORY myrepo WITH PREFIX 'https://<owner>.github.io/<repo>';   -- prints the key fingerprint
+```
+
+and to use it:
+
+```sql
+INSTALL waddle FROM myrepo;
+LOAD waddle FROM myrepo;
+```
+
+**Optional, a host name**: serve `.host/duckdb-extension-repo.json` at
+`https://<your-domain>/.well-known/duckdb-extension-repo.json`, on a domain you control or in your `<user>.github.io`
+repository (with a `.nojekyll`). Users then write `CREATE EXTENSION REPOSITORY <your-domain>` with no setting, and
+DuckDB follows the pointer here. Same shape as [duckdb.org's](https://duckdb.org/.well-known/duckdb-extension-repo.json).
+
+Only `publish.yml` ever holds the key. It takes the artifacts of a workflow run, re-signs every extension in them,
+places each by its footer and commits; `mirror` feeds it from another repository, a producer's CI feeds it by
+`repository_dispatch`, and `.github/scripts/sign-extension.sh` does the same by hand.
 
 ## For users of your repository
 
-By **host**, once step 6 is done: works out of the box.
+By **host**, once the pointer is served: works out of the box.
 
 ```sql
 CREATE EXTENSION REPOSITORY your-domain.com;        -- prints the key fingerprint; compare with the one you publish

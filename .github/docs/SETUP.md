@@ -23,8 +23,11 @@ does Steps 1, 2 and the secret of Step 5 in one go: generates the key into the g
 `.keys/signing-key-<uuid>.pem` (never overwriting an earlier one; `--key` uses an existing key instead), writes
 `.well-known/duckdb-extension-repo.json` and the fingerprint in `index.html`, and sets the
 `EXTENSION_REPO_SIGNING_KEY` secret with `gh`. The repository defaults to `origin`'s and the URL to its GitHub Pages
-address, `https://<owner>.github.io/<repo>`. Back the key file up, then commit `.well-known` and `index.html`. The
-rest of this step and Step 2 describe what it did.
+address, `https://<owner>.github.io/<repo>`. Back the key file up, then commit `.well-known`, `.host` and `index.html`
+**and push**: `publish.yml` runs against what is on `main` at GitHub, and a key committed only locally leaves the
+served `.well-known` naming a key that did not sign the files. The rest of this step and Step 2 describe what it did.
+
+The README's quick start is this whole guide as one pasteable block.
 
 By hand:
 
