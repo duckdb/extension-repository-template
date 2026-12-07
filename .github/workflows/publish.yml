@@ -1,0 +1,158 @@
+# Publishes extensions built elsewhere. A producer's CI, or a maintainer, names a workflow run:
+#   POST /repos/<owner>/<this repository>/dispatches
+#   {"event_type": "publish-extensions", "client_payload": {"repository": "<owner/name>", "run_id": <id>}}
+#   (optionally "artifacts": a glob of artifact names to take, default all; "versioned": true to also place each
+#   extension at <name>/<its version>/<version dir>/<platform>/, the path INSTALL <name> VERSION '<its version>' uses)
+# or Actions -> publish -> Run workflow with the same fields, or mirror.yml calling it on its own run after gather.yml.
+# Sending a dispatch or starting a run needs write access to this repository,
+# and that is the authorization: whoever can do it could push to main anyway, so nothing else is configured or
+# checked about the run. Its artifacts are downloaded as they are at that moment: a producer may dispatch once from a
+# final job that needs all its builds, or once per platform job as each finishes; re-signing a file already published
+# gives the same bytes (deterministic signature, gzip -n), so repeats commit nothing, and the concurrency group below
+# keeps only the newest pending dispatch, which sees the most artifacts. Every file that has a DuckDB extension footer
+# is re-signed with this repository's key (secret EXTENSION_REPO_SIGNING_KEY, whose public key is in
+# .well-known/duckdb-extension-repo.json, and which never leaves this repository), placed at
+# <version dir>/<platform>/<name>.duckdb_extension.gz, both read from that footer (the DuckDB version it was built for,
+# which is the directory INSTALL looks in, and its platform), and committed to main, which GitHub Pages serves.
+#
+# gather.yml runs are published the same way: repository = this one, run_id = the gather run.
+name: publish
+
+on:
+  repository_dispatch:
+    types: [publish-extensions]
+  workflow_dispatch:
+    inputs:
+      repository:
+        description: "repository whose run to publish (owner/name)"
+        required: true
+      run_id:
+        description: "its workflow run id"
+        required: true
+      artifacts:
+        description: "glob of artifact names to take"
+        required: false
+        default: "*"
+      versioned:
+        description: "also place at <name>/<extension version>/<version dir>/<platform>/ (INSTALL ... VERSION)"
+        type: boolean
+        required: false
+        default: false
+  workflow_call:   # the same, for mirror.yml; the caller passes the signing key with secrets: inherit
+    inputs:
+      repository:
+        type: string
+        required: true
+      run_id:
+        type: string
+        required: true
+      artifacts:
+        type: string
+        required: false
+        default: "*"
+      versioned:
+        type: boolean
+        required: false
+        default: false
+    secrets:
+      EXTENSION_REPO_SIGNING_KEY:
+        required: true
+
+permissions:
+  contents: write
+  actions: read
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    # one publish at a time; a newer queued one replaces an older queued one, and sees more artifacts
+    concurrency:
+      group: publish
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Which run
+        id: source
+        env:
+          # inputs covers workflow_dispatch and workflow_call; client_payload is a repository_dispatch
+          REPO: ${{ github.event.client_payload.repository || inputs.repository }}
+          RUN: ${{ github.event.client_payload.run_id || inputs.run_id }}
+          ARTIFACTS: ${{ github.event.client_payload.artifacts || inputs.artifacts || '*' }}
+          VERSIONED: ${{ github.event.client_payload.versioned || inputs.versioned || 'false' }}
+        run: |
+          case "$REPO" in */*) ;; *) echo "repository must be owner/name: $REPO" >&2; exit 1 ;; esac
+          case "$REPO" in *[!A-Za-z0-9._/-]*) echo "invalid repository: $REPO" >&2; exit 1 ;; esac
+          case "$RUN" in ''|*[!0-9]*) echo "invalid run id: $RUN" >&2; exit 1 ;; esac
+          case "$ARTIFACTS" in *[!A-Za-z0-9._*?-]*) echo "invalid artifact pattern: $ARTIFACTS" >&2; exit 1 ;; esac
+          case "$VERSIONED" in true|false) ;; *) echo "versioned must be true or false: $VERSIONED" >&2; exit 1 ;; esac
+          { echo "repository=$REPO"; echo "run_id=$RUN"; echo "artifacts=$ARTIFACTS"; echo "versioned=$VERSIONED"; } >> "$GITHUB_OUTPUT"
+
+      - name: Note what the run is
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ steps.source.outputs.repository }}
+          RUN: ${{ steps.source.outputs.run_id }}
+        run: |
+          # for the record only: whoever dispatched chose this run, and each file is checked on its own below
+          gh api "repos/$REPO/actions/runs/$RUN" --jq '"run \(.id) of \(.repository.full_name): \(.name) on \(.head_branch) @ \(.head_sha[:10]), \(.event), \(.status) \(.conclusion // "")"'
+
+      - uses: actions/download-artifact@v4
+        with:
+          repository: ${{ steps.source.outputs.repository }}
+          run-id: ${{ steps.source.outputs.run_id }}
+          github-token: ${{ github.token }}
+          pattern: ${{ steps.source.outputs.artifacts }}
+          path: built
+
+      - name: Check, sign, place, commit, push
+        env:
+          KEY: ${{ secrets.EXTENSION_REPO_SIGNING_KEY }}
+          REPO: ${{ steps.source.outputs.repository }}
+          RUN: ${{ steps.source.outputs.run_id }}
+          VERSIONED: ${{ steps.source.outputs.versioned }}
+        run: |
+          [ -n "$KEY" ] || { echo "::error::EXTENSION_REPO_SIGNING_KEY is not set"; exit 1; }
+          umask 077
+          key="$RUNNER_TEMP/signing-key.pem"
+          printf '%s\n' "$KEY" > "$key"
+          trap 'rm -f "$key"' EXIT
+          git config user.name "extension repository CI"
+          git config user.email "extension-repository-ci@users.noreply.github.com"
+          placed=""
+          while IFS= read -r -d '' ext; do
+            # where it goes, from its own footer (512 bytes: 8 fields of 32, then the signature this replaces): field 5 is
+            # the DuckDB version it was built for (INSTALL's version directory), 6 its platform, 7 the magic, 4 its own version
+            read -r dir platform extver <<< "$(python3 - "$ext" <<'PY'
+          import sys
+          b = open(sys.argv[1], "rb").read()
+          f = [b[-512:-256][i:i + 32].rstrip(b"\0").decode("latin1") for i in range(0, 256, 32)]
+          if len(b) < 512 or f[7] != "4":
+              sys.exit("%s has no DuckDB extension footer" % sys.argv[1])
+          print(f[5], f[6], f[4] or "-")
+          PY
+          )"
+            for v in "$dir" "$platform" "$extver"; do
+              case "$v" in ''|*[!A-Za-z0-9._-]*) echo "bad footer in $ext: '$v'" >&2; exit 1 ;; esac
+            done
+            name=$(basename "${ext%.wasm}" .duckdb_extension)
+            RESIGN=1 .github/scripts/sign-extension.sh "$key" "$ext" "$dir" "$platform"
+            placed="$placed $name@$dir/$platform"
+            if [ "$VERSIONED" = true ]; then
+              # the same file again at <name>/<extension version>/<version dir>/<platform>/: what
+              # INSTALL <name> VERSION '<extension version>' FROM <repo> fetches
+              [ "$extver" != "-" ] || { echo "$ext has no extension version in its footer, cannot place it versioned" >&2; exit 1; }
+              mkdir -p "$name/$extver/$dir/$platform"
+              cp "$dir/$platform/$name".duckdb_extension.* "$name/$extver/$dir/$platform/"
+              placed="$placed $name@$name/$extver/$dir/$platform"
+            fi
+          done < <(find built -type f \( -name '*.duckdb_extension' -o -name '*.duckdb_extension.wasm' \) -print0 | sort -z)
+          [ -n "$placed" ] || { echo "no extensions in the run's artifacts" >&2; exit 1; }
+          git add -A
+          if git diff --cached --quiet; then echo "nothing changed"; exit 0; fi
+          git commit -q -m "publish from $REPO run $RUN:$placed"
+          for attempt in 1 2 3 4 5; do
+            git push -q origin HEAD:main && exit 0
+            git pull -q --rebase origin main
+          done
+          exit 1

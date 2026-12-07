@@ -62,7 +62,10 @@ For users who prefer explicit control or need to work with proxies/firewalls.
 
 #### Create the Repository
 
+A prefix is just a URL, so the user opts in first (the `hosts` default can be opened to `allowed` at run time):
+
 ```sql
+SET allow_extension_repositories = 'allowed';
 CREATE EXTENSION REPOSITORY myrepo 
   WITH PREFIX 'https://your-domain.com'
   USING PUBLIC KEY '-----BEGIN PUBLIC KEY-----
@@ -101,9 +104,9 @@ CREATE EXTENSION REPOSITORY your-domain.com;
 ### Signature Verification
 
 Every extension is cryptographically signed:
-- Each `.duckdb_extension.gz` file has a corresponding `.duckdb_extension.gz.sig` signature
-- DuckDB automatically verifies signatures on load
-- If verification fails, the extension will not load
+- The signature is the last 256 bytes of the extension file itself, inside the `.gz`
+- DuckDB verifies it at `LOAD` against the keys pinned when the repository was created
+- If verification fails, the extension does not load
 
 Users don't need to manually verify - DuckDB does it automatically.
 
@@ -181,7 +184,8 @@ SELECT inet_aton('127.0.0.1') AS ip_address;
 ### Example 2: Multiple Extensions
 
 ```sql
--- Register your repository
+-- Register your repository by prefix (by host needs no SET)
+SET allow_extension_repositories = 'allowed';
 CREATE EXTENSION REPOSITORY myexts WITH PREFIX 'https://your-domain.com';
 
 -- Install multiple extensions
@@ -313,10 +317,13 @@ CREATE EXTENSION REPOSITORY forbidden_repo;
 -- Error: Catalog Error: allow_extension_repositories is set to 'hosts_only'
 ```
 
-This means:
-- `'allowed'` or `'hosts'` (default): Any repository can be added
-- `'hosts_only'`: Only repositories created from domain names can be used
-- `'forbidden'`: No external repositories allowed
+The values of `allow_extension_repositories`:
+- `'hosts'` (default): repositories named by host can be created; `WITH PREFIX` needs the opt-in below
+- `'allowed'`: any repository can be created, by host or by prefix
+- `'hosts_only'`: only repositories created by host are created or trusted
+- `'forbidden'`: no external repositories at all
+
+At run time the `hosts` default can be opened up to `allowed`; otherwise the setting only tightens within a session.
 
 ## For Repository Administrators
 

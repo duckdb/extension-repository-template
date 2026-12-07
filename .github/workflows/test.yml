@@ -1,0 +1,192 @@
+# Checks that what this repository serves can really be used: on a runner of each platform, install the DuckDB CLI of
+# the version, CREATE EXTENSION REPOSITORY (by prefix, or by host), INSTALL and LOAD each extension from it, and check
+# the pinned key is this repository's. Run by hand, on what is already published, here or in another repository.
+#
+# Platforms with a GitHub runner are tested: linux_amd64, linux_arm64, osx_arm64, osx_amd64, windows_amd64,
+# windows_arm64. musl, mingw and wasm builds have none here; their signatures were verified when they were signed.
+name: test
+
+on:
+  workflow_dispatch:
+    inputs:
+      repository:
+        description: "prefix (https://.../repo) or host (example.org) to test; default: this repository's repository_url"
+        required: false
+        default: ""
+      by_host:
+        description: "the repository above is a host: CREATE EXTENSION REPOSITORY <host>, keys via its .well-known"
+        type: boolean
+        required: false
+        default: false
+      version:
+        description: "DuckDB version to test with, e.g. 2.0.1; default: every v* directory in this repository"
+        required: false
+        default: ""
+      extensions:
+        description: "extension names, comma or space separated; * = everything in <version>/<platform>/ here"
+        required: false
+        default: "*"
+      platforms:
+        description: "platforms, comma or space separated, or * for all that have a runner"
+        required: false
+        default: "*"
+
+permissions:
+  contents: read
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.plan.outputs.matrix }}
+      repository: ${{ steps.plan.outputs.repository }}
+      by_host: ${{ steps.plan.outputs.by_host }}
+      extensions: ${{ steps.plan.outputs.extensions }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: plan
+        env:
+          REPOSITORY: ${{ inputs.repository }}
+          BY_HOST: ${{ inputs.by_host }}
+          VERSION: ${{ inputs.version }}
+          EXTENSIONS: ${{ inputs.extensions }}
+          PLATFORMS: ${{ inputs.platforms }}
+        run: |
+          python3 - <<'PY' >> "$GITHUB_OUTPUT"
+          import glob, json, os, re, sys
+          runners = {"linux_amd64": "ubuntu-latest", "linux_arm64": "ubuntu-24.04-arm", "osx_arm64": "macos-latest",
+                     "osx_amd64": "macos-15-intel", "windows_amd64": "windows-latest", "windows_arm64": "windows-11-arm"}
+          words = lambda s: [w for w in re.split(r"[,\s]+", s or "") if w]
+          repo = os.environ["REPOSITORY"] or json.load(open(".well-known/duckdb-extension-repo.json"))["repository_url"]
+          by_host = os.environ["BY_HOST"] == "true"
+          versions = words(os.environ["VERSION"]) or sorted(d[1:] for d in glob.glob("v*") if os.path.isdir(d) and re.fullmatch(r"v\d+\.\d+\.\d+", d))
+          platforms = words(os.environ["PLATFORMS"]) or ["*"]
+          if platforms == ["*"]:
+              platforms = list(runners)
+          for p in platforms:
+              if p not in runners:
+                  sys.exit("no runner for platform %s; testable: %s" % (p, " ".join(runners)))
+          for v in versions:
+              if not re.fullmatch(r"\d+\.\d+\.\d+", v):
+                  sys.exit("version must be like 2.0.1: %s" % v)
+          include = [{"version": v, "platform": p, "os": runners[p]} for v in versions for p in platforms]
+          include or sys.exit("nothing to test: no version given and no v*/ directory here")
+          print("matrix=" + json.dumps({"include": include}))
+          print("repository=" + repo)
+          print("by_host=" + str(by_host).lower())
+          print("extensions=" + " ".join(words(os.environ["EXTENSIONS"]) or ["*"]))
+          PY
+          cat "$GITHUB_OUTPUT"
+
+  test:
+    name: v${{ matrix.version }}/${{ matrix.platform }}
+    needs: plan
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install DuckDB ${{ matrix.version }}
+        env:
+          DUCKDB_VERSION: ${{ matrix.version }}
+          PLATFORM: ${{ matrix.platform }}
+        run: |
+          mkdir -p "$HOME/duckdb-cli"
+          case "$PLATFORM" in
+            windows_*)
+              arch=${PLATFORM#windows_}
+              curl -fsSL -o cli.zip "https://github.com/duckdb/duckdb/releases/download/v$DUCKDB_VERSION/duckdb_cli-windows-$arch.zip"
+              unzip -oq cli.zip -d "$HOME/duckdb-cli"; rm cli.zip ;;
+            *)
+              curl -fsSL https://install.duckdb.org | sh > install.log 2>&1 || { cat install.log; exit 1; }
+              ln -sf "$HOME/.duckdb/cli/latest/duckdb" "$HOME/duckdb-cli/duckdb" ;;
+          esac
+          echo "$HOME/duckdb-cli" >> "$GITHUB_PATH"
+          "$HOME/duckdb-cli/duckdb" -c "SELECT version() AS duckdb, current_setting('platform') AS platform"
+
+      - name: Which extensions, and which URL serves them
+        id: what
+        env:
+          REPOSITORY: ${{ needs.plan.outputs.repository }}
+          BY_HOST: ${{ needs.plan.outputs.by_host }}
+          EXTENSIONS: ${{ needs.plan.outputs.extensions }}
+          VERSION: ${{ matrix.version }}
+          PLATFORM: ${{ matrix.platform }}
+        run: |
+          if [ "$BY_HOST" = true ]; then
+            url=$(curl -fsSL "https://$REPOSITORY/.well-known/duckdb-extension-repo.json" | python3 -c 'import json,sys; print(json.load(sys.stdin)["repository_url"].rstrip("/"))')
+          else
+            url="${REPOSITORY%/}"
+          fi
+          if [ "$EXTENSIONS" = "*" ]; then
+            exts=$(ls "v$VERSION/$PLATFORM"/*.duckdb_extension.gz 2>/dev/null | xargs -n1 basename 2>/dev/null | sed 's/\.duckdb_extension\.gz$//' | tr '\n' ' ')
+          else
+            exts="$EXTENSIONS"
+          fi
+          echo "url=$url" >> "$GITHUB_OUTPUT"
+          echo "extensions=$exts" >> "$GITHUB_OUTPUT"
+          [ -n "$exts" ] && echo "testing: $exts from $url" || echo "nothing in v$VERSION/$PLATFORM here, nothing to test"
+
+      - name: Wait until the served files are the committed ones
+        if: steps.what.outputs.extensions != ''
+        env:
+          URL: ${{ steps.what.outputs.url }}
+          EXTENSIONS: ${{ steps.what.outputs.extensions }}
+          VERSION: ${{ matrix.version }}
+          PLATFORM: ${{ matrix.platform }}
+        run: |
+          sha() { python3 -c 'import hashlib,sys; print(hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest())' "$1"; }
+          for name in $EXTENSIONS; do
+            local_file="v$VERSION/$PLATFORM/$name.duckdb_extension.gz"
+            remote="$URL/v$VERSION/$PLATFORM/$name.duckdb_extension.gz"
+            for i in $(seq 1 30); do
+              code=$(curl -sSL -o served -w '%{http_code}' "$remote" || true)
+              if [ "$code" = 200 ] && { [ ! -f "$local_file" ] || [ "$(sha served)" = "$(sha "$local_file")" ]; }; then
+                echo "$remote: served as committed"; break
+              fi
+              [ "$i" -lt 30 ] || { echo "$remote: still $code / not the committed file after 15 minutes" >&2; exit 1; }
+              echo "$remote: $code, not yet the committed file; waiting (deploy in progress?)"; sleep 30
+            done
+          done
+
+      - name: CREATE EXTENSION REPOSITORY and INSTALL, then LOAD in a fresh process
+        if: steps.what.outputs.extensions != ''
+        env:
+          REPOSITORY: ${{ needs.plan.outputs.repository }}
+          BY_HOST: ${{ needs.plan.outputs.by_host }}
+          URL: ${{ steps.what.outputs.url }}
+          EXTENSIONS: ${{ steps.what.outputs.extensions }}
+        run: |
+          # a fresh DuckDB home: nothing installed, nothing pinned
+          export HOME="$RUNNER_TEMP/duckdb-home"; mkdir -p "$HOME"
+          if [ "$BY_HOST" = true ]; then
+            create="CREATE EXTENSION REPOSITORY $REPOSITORY;"; repo="$REPOSITORY"
+          else
+            create="SET allow_extension_repositories = 'allowed'; CREATE EXTENSION REPOSITORY tested WITH PREFIX '$URL';"; repo="tested"
+          fi
+          install="$create"
+          for name in $EXTENSIONS; do install="$install INSTALL $name FROM $repo;"; done
+          install="$install SELECT repository_name, prefix, key_fingerprints FROM duckdb_extension_repositories() WHERE repository_name = '$repo';"
+          echo "$install" | tr ';' '\n'
+          duckdb -c "$install"
+
+          # LOAD in a new process: nothing is loaded yet, so the file installed from the repository is what gets verified.
+          # (To fetch an https prefix DuckDB loads its own httpfs; in the same process LOAD httpfs FROM <repo> would be a no-op.)
+          for name in $EXTENSIONS; do
+            echo "LOAD $name FROM $repo"
+            duckdb -csv -noheader -c "LOAD $name FROM $repo; SELECT extension_name, extension_version, installed_from FROM duckdb_extensions() WHERE loaded AND extension_name = '$name' AND installed_from = '$repo';" | tee loaded.csv
+            grep -q "^$name," loaded.csv || { echo "$name was not loaded from $repo" >&2; exit 1; }
+          done
+
+          # the key pinned must be the one published here (when testing this repository by prefix)
+          if [ -f .well-known/duckdb-extension-repo.json ] && [ "$BY_HOST" != true ]; then
+            expected="sha256:$(python3 -c 'import json; print(json.load(open(".well-known/duckdb-extension-repo.json"))["signature_keys"][0])' | openssl pkey -pubin -outform DER | openssl dgst -sha256 | awk '{print $NF}')"
+            duckdb -csv -noheader -c "SELECT unnest(key_fingerprints) FROM duckdb_extension_repositories() WHERE repository_name = '$repo'" > pinned.csv
+            grep -qx "$expected" pinned.csv || { echo "pinned $(cat pinned.csv), but .well-known says $expected" >&2; exit 1; }
+            echo "pinned key is this repository's: $expected"
+          fi

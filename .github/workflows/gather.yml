@@ -1,0 +1,149 @@
+# Gathers extensions already published elsewhere, for this repository to re-sign and serve under its own key:
+#   base URL (https://extensions.duckdb.org, https://community-extensions.duckdb.org, any repository with the standard
+#   layout) + DuckDB version directory (v2.0.1) + extension names -> every <base>/<version>/<platform>/<name> that exists,
+#   for the platforms asked, one artifact per extension and platform (gathered-<version>-<platform>-<extension>). With
+#   platforms '*' (the default) every DuckDB platform is tried and a missing one is simply not there; with a list, every
+#   listed platform must have every extension, or the run fails.
+#
+# That is all it does, and all it may do: read-only permissions, no secrets. publish.yml, run on this run's id, then
+# re-signs the gathered files with this repository's key, places and commits them, as for any producer's artifacts.
+# mirror.yml does the two in one run.
+name: gather
+
+on:
+  workflow_dispatch:
+    inputs:
+      base:
+        description: "repository to gather from (the prefix in front of /<version>/<platform>/)"
+        required: true
+        default: "https://extensions.duckdb.org"
+      version:
+        description: "DuckDB version directory (e.g. v2.0.1), or a development build's source id"
+        required: true
+      extensions:
+        description: "extension names, comma or space separated (e.g. httpfs, inet)"
+        required: true
+      platforms:
+        description: "platforms, comma or space separated, or * for all"
+        required: true
+        default: "*"
+  workflow_call:   # the same, for mirror.yml
+    inputs:
+      base:
+        type: string
+        required: true
+      version:
+        type: string
+        required: true
+      extensions:
+        type: string
+        required: true
+      platforms:
+        type: string
+        required: false
+        default: "*"
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      platforms: ${{ steps.plan.outputs.platforms }}
+      extensions: ${{ steps.plan.outputs.extensions }}
+      strict: ${{ steps.plan.outputs.strict }}
+    steps:
+      - id: plan
+        env:
+          BASE: ${{ inputs.base }}
+          VERSION: ${{ inputs.version }}
+          PLATFORMS: ${{ inputs.platforms }}
+          EXTENSIONS: ${{ inputs.extensions }}
+        run: |
+          case "$BASE" in https://*) ;; *) echo "base must be an https:// URL: $BASE" >&2; exit 1 ;; esac
+          case "$VERSION" in ''|*[!A-Za-z0-9._-]*) echo "invalid version: $VERSION" >&2; exit 1 ;; esac
+          # every platform DuckDB has built for; under '*' a platform that has no build for this version is not an error
+          all="osx_arm64 osx_amd64 linux_amd64 linux_arm64 linux_amd64_musl linux_arm64_musl windows_amd64 windows_arm64 windows_amd64_mingw wasm_mvp wasm_eh wasm_threads"
+          if [ "$PLATFORMS" = "*" ]; then PLATFORMS="$all"; echo "strict=0" >> "$GITHUB_OUTPUT"; else echo "strict=1" >> "$GITHUB_OUTPUT"; fi
+          to_json() { tr ', ' '\n\n' | grep . | sort -u | python3 -c 'import json,sys; print(json.dumps(sys.stdin.read().split()))'; }
+          for w in $(echo "$PLATFORMS $EXTENSIONS" | tr ',' ' '); do
+            case "$w" in *[!A-Za-z0-9_-]*) echo "invalid name: $w" >&2; exit 1 ;; esac
+          done
+          echo "platforms=$(echo "$PLATFORMS" | to_json)" >> "$GITHUB_OUTPUT"
+          echo "extensions=$(echo "$EXTENSIONS" | to_json)" >> "$GITHUB_OUTPUT"
+
+  fetch:
+    name: fetch (${{ inputs.version }}/${{ matrix.platform }}/${{ matrix.extension }})
+    needs: plan
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        platform: ${{ fromJSON(needs.plan.outputs.platforms) }}
+        extension: ${{ fromJSON(needs.plan.outputs.extensions) }}
+    steps:
+      - name: Download ${{ matrix.extension }} for ${{ matrix.platform }}, if it exists
+        id: fetch
+        env:
+          BASE: ${{ inputs.base }}
+          VERSION: ${{ inputs.version }}
+          PLATFORM: ${{ matrix.platform }}
+          NAME: ${{ matrix.extension }}
+          STRICT: ${{ needs.plan.outputs.strict }}
+        run: |
+          mkdir -p gathered
+          case "$PLATFORM" in
+            wasm_*) url="$BASE/$VERSION/$PLATFORM/$NAME.duckdb_extension.wasm"; out="gathered/$NAME.duckdb_extension.wasm"; gz=0 ;;
+            *)      url="$BASE/$VERSION/$PLATFORM/$NAME.duckdb_extension.gz";   out="gathered/$NAME.duckdb_extension";      gz=1 ;;
+          esac
+          # --compressed: the core repository serves .wasm with Content-Encoding: br
+          code=$(curl -sSL --compressed --retry 3 -o download -w '%{http_code}' "$url" || true)
+          if [ "$code" != 200 ]; then
+            rm -f download
+            if [ "$STRICT" = 1 ]; then echo "::error::$url: $code, and $PLATFORM was asked for"; exit 1; fi
+            echo "$url: $code, not there (not a failure: platforms were '*')"
+            echo "found=0" >> "$GITHUB_OUTPUT"; exit 0
+          fi
+          if [ "$gz" = 1 ]; then gunzip -c download > "$out"; else mv download "$out"; fi
+          rm -f download
+          # must be a DuckDB extension whose footer says this platform and version, or the layout is not what we think
+          python3 - "$out" "$VERSION" "$PLATFORM" <<'PY'
+          import sys
+          path, version, platform = sys.argv[1:]
+          b = open(path, "rb").read()
+          f = [b[-512:-256][i:i + 32].rstrip(b"\0").decode("latin1") for i in range(0, 256, 32)]
+          if len(b) < 512 or f[7] != "4":
+              sys.exit("%s is not a DuckDB extension" % path)
+          if (f[5], f[6]) != (version, platform):
+              sys.exit("%s was built for %s/%s, not %s/%s" % (path, f[5], f[6], version, platform))
+          print("%s: footer ok, built for %s/%s, extension version %s" % (path, f[5], f[6], f[4]))
+          PY
+          echo "$url -> $out"
+          echo "found=1" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/upload-artifact@v4
+        if: steps.fetch.outputs.found == '1'
+        with:
+          name: gathered-${{ inputs.version }}-${{ matrix.platform }}-${{ matrix.extension }}
+          path: gathered
+          if-no-files-found: error
+          retention-days: 1
+
+  report:
+    needs: fetch
+    runs-on: ubuntu-latest
+    steps:
+      - name: What was gathered, and how to publish it
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN: ${{ github.run_id }}
+        run: |
+          gh api "repos/$GH_REPO/actions/runs/$RUN/artifacts" --jq '.artifacts[] | select(.name | startswith("gathered-")) | .name' > names
+          [ -s names ] || { echo "nothing found for these extensions and platforms" >&2; exit 1; }
+          echo "gathered:"; sed 's/^/  /' names
+          echo
+          echo "to re-sign and publish them, run publish.yml on this run:"
+          echo "  gh workflow run publish.yml -R $GH_REPO -f repository=$GH_REPO -f run_id=$RUN"

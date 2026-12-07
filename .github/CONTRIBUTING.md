@@ -34,20 +34,36 @@ Repository maintainers will:
 
 ```
 .
+├── .nojekyll                          # GitHub Pages: serve dot-directories (.well-known) as they are
+├── index.html                         # Landing page for browsers
+├── LICENSE
 ├── .well-known/
-│   └── duckdb-extension-repo.json        # Repository configuration
-├── v{VERSION}/
-│   └── {PLATFORM}/
-│       └── {EXTENSION}.duckdb_extension.gz    # Signed extensions
-├── docs/
-│   ├── SETUP.md                          # Setup instructions
-│   ├── SIGNING.md                        # Security and signing guide
-│   └── CONTRIBUTING.md                   # This file
-├── scripts/
-│   └── sign-extension.sh                 # Signing script
-└── .github/
-    └── workflows/
-        └── publish-extension.yml         # CI/CD template
+│   └── duckdb-extension-repo.json    # Repository metadata and public key: what DuckDB reads
+├── .host/
+│   └── duckdb-extension-repo.json    # Pointer for a domain to serve at /.well-known/, enabling the host form
+├── {VERSION_DIR}/                     # DuckDB version (v2.0.1) or, for a dev build, its source id (c323c78907)
+│   └── {PLATFORM}/                    # e.g. osx_arm64, as in the extension's footer
+│       ├── {EXTENSION_NAME}.duckdb_extension.gz     # native platforms, gzipped
+│       └── {EXTENSION_NAME}.duckdb_extension.wasm   # wasm_* platforms, uncompressed
+└── .github/                           # everything that is not served content
+    ├── README.md                      # This file (GitHub shows it as the repository README)
+    ├── CONTRIBUTING.md
+    ├── CHANGELOG.md
+    ├── scripts/
+    │   ├── setup-key.sh               # Generate or take the key; write .well-known, index.html; set the secret
+    │   └── sign-extension.sh          # Sign (or re-sign) an extension and place it
+    ├── workflows/
+    │   ├── publish.yml                # The only place the key is used: takes a run's artifacts, re-signs, places, commits
+    │   ├── gather.yml                 # Read-only: fetches extensions from another repository into artifacts
+    │   ├── mirror.yml                 # gather then publish, in one run
+    │   └── test.yml                   # Checks what is published: CREATE EXTENSION REPOSITORY, INSTALL, LOAD per platform
+    └── docs/
+        ├── HOW-IT-WORKS.md            # What is served, how DuckDB finds and trusts it, each workflow
+        ├── SETUP.md                   # Setup, publishing and deployment guide
+        ├── USAGE.md                   # How users install extensions
+        ├── SIGNING.md                 # Signing and security guide
+        ├── TEMPLATE-OVERVIEW.md
+        └── VERIFICATION.md
 ```
 
 ## Supported Platforms
@@ -56,33 +72,36 @@ Build extensions for one or more of these platforms:
 
 - `osx_arm64` - macOS (Apple Silicon)
 - `osx_amd64` - macOS (Intel)
-- `linux_amd64` - Linux (x86_64)
-- `linux_aarch64` - Linux (ARM)
+- `linux_amd64` - Linux (x86_64, glibc)
+- `linux_arm64` - Linux (ARM 64-bit, glibc)
+- `linux_amd64_musl` - Linux (x86_64, musl, e.g. Alpine)
+- `linux_arm64_musl` - Linux (ARM 64-bit, musl)
 - `windows_amd64` - Windows (x86_64)
-- `wasm_eh` - WebAssembly (with exception handling)
-- `wasm_mvp` - WebAssembly (MVP)
+- `windows_arm64` - Windows (ARM 64-bit)
+- `windows_amd64_mingw` - Windows (x86_64, MinGW, used by the R package)
+- `wasm_mvp` - WebAssembly (MVP), older DuckDB versions
+- `wasm_eh` - WebAssembly (exception handling)
+- `wasm_threads` - WebAssembly (exception handling and threads)
 
 ## Signing Process
 
 Extensions must be signed with the repository's private key. Use the provided script:
 
 ```bash
-./scripts/sign-extension.sh \
-  /path/to/extension.duckdb_extension \
-  v2.0.1 \
-  osx_arm64 \
-  ~/.ssh/duckdb_private_key.pem
+.github/scripts/sign-extension.sh ~/keys/duckdb_private_key.pem /path/to/extension.duckdb_extension v2.0.1 osx_arm64
 ```
 
-See [docs/SIGNING.md](docs/SIGNING.md) for detailed information.
+Or let the producer's CI publish through `.github/workflows/publish.yml`: the producer gets a token that can
+dispatch to this repository, and the key never leaves it. See [docs/SIGNING.md](docs/SIGNING.md) and
+[docs/SETUP.md](docs/SETUP.md).
 
 ## Security
 
 - **Never commit private keys** to git
 - **Keep signing keys secure** using environment variables or secret management systems
 - **Use HTTPS** for all repository deployments
-- **Verify signatures** before distributing extensions
-- **Rotate keys periodically** for security
+- **Use an RSA-2048 key**: DuckDB accepts no other size
+- **Remember keys are pinned**: users who created the repository keep the keys they saw; rotation means they re-create it
 
 See [docs/SIGNING.md](docs/SIGNING.md) for security best practices.
 
@@ -103,33 +122,26 @@ This template targets **DuckDB 2.0.1 and later**. Ensure extensions are compatib
 This template starts with **DuckDB 2.0.1**. To support additional versions:
 
 ```bash
-# Create directories for an additional DuckDB 2.0.x version
-mkdir -p v2.0.2/{osx_arm64,osx_amd64,linux_amd64,linux_aarch64,windows_amd64}
-
-# Sign and place extensions for the new version
-./scripts/sign-extension.sh \
-  build/my_extension.duckdb_extension \
-  v2.0.2 \
-  osx_arm64 \
-  ~/.ssh/duckdb_private_key.pem
+# Sign and place a build made against DuckDB 2.0.2; the script creates v2.0.2/osx_arm64/
+.github/scripts/sign-extension.sh ~/keys/duckdb_private_key.pem build/my_extension.duckdb_extension v2.0.2 osx_arm64
 ```
+
+The publish workflow reads the version from each extension's footer, so new versions need no configuration.
 
 **Note**: Only add versions for DuckDB 2.0.1 or later.
 
 ### Testing Your Repository
 
 ```sql
--- Set the custom repository
-SET custom_extension_repository = 'your-domain.com';
+-- Create the repository (by host; or WITH PREFIX '<url>' after SET allow_extension_repositories = 'allowed')
+CREATE EXTENSION REPOSITORY your-domain.com;
 
--- List available extensions
-SELECT * FROM duckdb_extensions();
+-- Install and load an extension from it
+INSTALL my_extension FROM your-domain.com;
+LOAD my_extension FROM your-domain.com;
 
--- Install an extension
-INSTALL my_extension;
-
--- Load the extension
-LOAD my_extension;
+-- See what is installed and from where
+SELECT extension_name, installed, loaded, repository FROM duckdb_extensions() WHERE extension_name = 'my_extension';
 
 -- Use the extension
 SELECT my_extension_function();
